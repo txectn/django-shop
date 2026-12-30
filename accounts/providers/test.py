@@ -13,15 +13,15 @@ class ProviderIdentity:
 
 
 class TestProvider:
-    EXPECTED_TOKEN = "test-token-1237"
+    EXPECTED_TOKEN = "test-token-123"
 
     def validate_token(self, token: str) -> ProviderIdentity:
         if token != self.EXPECTED_TOKEN:
             raise ProviderAuthenticationError()
 
         return ProviderIdentity(
-            provider_uid="user_mock_123testx",
-            email="teste@exampelee.com",
+            provider_uid="user_mock_123" + "test",
+            email="test@exampelee.com",
             email_verified=True,
             first_name="Test",
             last_name="User",

@@ -3,5 +3,5 @@ from accounts.providers.test import TestProvider
 
 PROVIDERS = {
     "clerk": ClerkProvider,
-    "tests": TestProvider,
+    "test": TestProvider,
 }
