@@ -1,0 +1,841 @@
+{
+    "note": [
+        "Use a registered identity-provider adapter (for example, Clerk) to verify provider-issued session tokens and issue versioned JWTs for secure, efficient account authentication.",
+        "Keep dependencies explicit and simulate request, error, security, and transaction flows before implementation.",
+        "Only an email claim explicitly verified by the selected provider may link an identity to an existing email account.",
+        "Every provider adapter must namespace provider_uid by appending its lowercase canonical provider name as a string (for example, 'clerk', 'test', 'google') to prevent cross-provider UID collisions in the database."
+    ],
+    "project": {
+        "type": "project",
+        "configuration": {
+            "config/settings/base.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Set AUTH_USER_MODEL to accounts.User before the initial migration."
+                ]
+            },
+            "config/settings/apps.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Install accounts.apps.AccountsConfig."
+                ]
+            },
+            "config/settings/rest_framework.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Use accounts.core.jwtService.CustomJWTAuthentication as the default DRF authentication class."
+                ]
+            },
+            "config/settings/jwt.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Configure JWT signing, lifetimes, rotation, blacklisting, and the absolute session lifetime."
+                ]
+            },
+            "config/settings/clerk.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Load CLERK_SECRET_KEY and a non-empty CLERK_AUTHORIZED_PARTIES allowlist from the environment."
+                ]
+            },
+            "config/settings/cache.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Configure django-redis using REDIS_CACHE_URL, defaulting to the local Redis cache database."
+                ]
+            },
+            "config/urls.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Mount accounts.urls below /api/."
+                ]
+            }
+        }
+    },
+    "apps": {
+        "accounts": {
+            "type": "app",
+            "purpose": {
+                "description": "Authenticate users through a registered identity provider (for example, Clerk), issue revocable JWT sessions, and manage ecommerce customer profiles and saved addresses.",
+                "endpoints": {
+                    "auth": {
+                        "method": "POST",
+                        "url": "/api/auth/",
+                        "view": "accounts.views.AuthView",
+                        "input": {
+                            "provider": "registered provider key (for example, clerk, test)",
+                            "token": "provider-issued session token (for example, a Clerk session JWT or mock test token)"
+                        },
+                        "description": [
+                            "Verify the token with the selected provider adapter and validate any required provider-specific claims.",
+                            "Resolve the user by provider subject; link by email only when the provider explicitly marks the email verified.",
+                            "Create the user and one-to-one profile atomically when the identity is new.",
+                            "Retrieve or repair the existing profile, issue versioned access and refresh tokens, and return a safe profile representation."
+                        ],
+                        "success_status": 200,
+                        "exceptions": [
+                            "Invalid provider token: 401",
+                            "Missing configuration for the selected provider: 503",
+                            "Selected provider verification service unavailable: 503",
+                            "Conflicting identity: 409"
+                        ],
+                        "security": [
+                            "Do not trust client-supplied identity or profile fields.",
+                            "Never link accounts using an unverified email claim."
+                        ]
+                    },
+                    "refresh": {
+                        "method": "POST",
+                        "url": "/api/auth/refresh/",
+                        "view": "accounts.views.RefreshView",
+                        "input": {
+                            "refresh_token": "string"
+                        },
+                        "description": [
+                            "Validate signature, expiry, token type, blacklist status, user, and token_version.",
+                            "Lock the outstanding refresh token to prevent concurrent reuse.",
+                            "Enforce the original session's absolute expiry and rotate the refresh token atomically.",
+                            "Preserve the original iat and cap the rotated token expiry at the earlier configured expiry."
+                        ],
+                        "exceptions": [
+                            "Invalid, expired, reused, revoked, or over-age refresh token: 401"
+                        ]
+                    }
+                },
+                "logout-all": {
+                    "method": "POST",
+                    "url": "/api/auth/logout-all/",
+                    "view": "accounts.views.LogoutAllView",
+                    "description": [
+                        "Require a valid access token.",
+                        "Atomically increment token_version and blacklist all unexpired outstanding refresh tokens for the user.",
+                        "Return a success response; existing access tokens are rejected by CustomJWTAuthentication."
+                    ],
+                    "security": [
+                        "The user is taken only from the authenticated request."
+                    ]
+                },
+                "profile": {
+                    "method": "GET, PATCH",
+                    "url": "/api/account/profile/",
+                    "view": "accounts.views.ProfileView",
+                    "description": [
+                        "Return or update only the authenticated user's profile.",
+                        "Enforce explicit object-level ownership validation (IsAccountResourceOwner) and raise PermissionDenied (403) if ownership does not match request.user.",
+                        "Do not permit user, verification, or token-version fields to be mass assigned."
+                    ]
+                },
+                "addresses": {
+                    "method": "GET, POST",
+                    "url": "/api/account/addresses/",
+                    "view": "accounts.views.AddressViewSet",
+                    "description": [
+                        "List and create saved shipping/billing addresses for the authenticated user's profile."
+                    ]
+                },
+                "address-detail": {
+                    "method": "GET, PUT, PATCH, DELETE",
+                    "url": "/api/account/addresses/{id}/",
+                    "view": "accounts.views.AddressViewSet",
+                    "description": [
+                        "Read, update, and delete an address only when it belongs to the authenticated user.",
+                        "Enforce explicit object-level ownership validation (IsAccountResourceOwner) and raise PermissionDenied (403) if a user attempts to access or modify another user's address."
+                    ]
+                }
+            },
+            "models.py": {
+                "type": "file",
+                "User": {
+                    "type": "class",
+                    "inheritance": [
+                        "django.contrib.auth.models.AbstractUser"
+                    ],
+                    "fields": {
+                        "username": {
+                            "type": "CharField",
+                            "max_length": 150,
+                            "unique": true,
+                            "blank": true,
+                            "null": true
+                        },
+                        "email": {
+                            "type": "EmailField",
+                            "unique": true,
+                            "blank": true,
+                            "null": true
+                        },
+                        "provider_uid": {
+                            "type": "CharField",
+                            "max_length": 255,
+                            "unique": true,
+                            "blank": true,
+                            "null": true
+                        },
+                        "first_name": {
+                            "type": "CharField",
+                            "max_length": 150,
+                            "blank": true
+                        },
+                        "last_name": {
+                            "type": "CharField",
+                            "max_length": 150,
+                            "blank": true
+                        },
+                        "is_verified": {
+                            "type": "BooleanField",
+                            "default": false
+                        },
+                        "token_version": {
+                            "type": "PositiveIntegerField",
+                            "default": 0
+                        },
+                        "created_at": {
+                            "type": "DateTimeField",
+                            "auto_now_add": true
+                        },
+                        "updated_at": {
+                            "type": "DateTimeField",
+                            "auto_now": true
+                        }
+                    },
+                    "UserManager": {
+                        "type": "class",
+                        "inheritance": [
+                            "django.contrib.auth.base_user.BaseUserManager"
+                        ],
+                        "methods": {
+                            "create_user": {
+                                "type": "method",
+                                "description": [
+                                    "Normalize email, keep username nullable, and assign an unusable password when no password is supplied."
+                                ]
+                            },
+                            "create_superuser": {
+                                "type": "method",
+                                "description": [
+                                    "Require email and enforce staff/superuser flags for Django admin creation."
+                                ]
+                            }
+                        }
+                    },
+                    "methods": {
+                        "_str_": {
+                            "description": "Return the user's email if available; otherwise, return the username."
+                        }
+                    }
+                },
+                "Profile": {
+                    "type": "class",
+                    "inheritance": [
+                        "django.db.models.Model"
+                    ],
+                    "fields": {
+                        "user": "OneToOneField(accounts.User, CASCADE)",
+                        "first_name": "CharField(max_length=150, blank=True)",
+                        "last_name": "CharField(max_length=150, blank=True)",
+                        "phone_number": "CharField(max_length=32, blank=True)",
+                        "profile_image": "ImageField(upload_to='profiles/', blank=True, null=True)",
+                        "created_at": "DateTimeField(auto_now_add=True)",
+                        "updated_at": "DateTimeField(auto_now=True)"
+                    },
+                    "constraints": [
+                        "One profile per user.",
+                        "Profile first_name and last_name are synchronized with the inherited User name fields.",
+                        "When phone_number is non-blank, it must be a real, valid E.164 international phone number without alphabetic characters."
+                    ]
+                },
+                "Address": {
+                    "type": "class",
+                    "inheritance": [
+                        "django.db.models.Model"
+                    ],
+                    "fields": {
+                        "profile": "ForeignKey(accounts.Profile, CASCADE, related_name='addresses')",
+                        "label": "CharField(max_length=50)",
+                        "recipient_name": "CharField(max_length=150)",
+                        "phone_number": "CharField(max_length=32)",
+                        "address_line1": "CharField(max_length=255)",
+                        "address_line2": "CharField(max_length=255, blank=True)",
+                        "city": "CharField(max_length=100)",
+                        "region": "CharField(max_length=100, blank=True)",
+                        "postal_code": "CharField(max_length=20)",
+                        "country": "CharField(max_length=2, ISO 3166-1 alpha-2)",
+                        "is_default_shipping": "BooleanField(default=False)",
+                        "is_default_billing": "BooleanField(default=False)",
+                        "created_at": "DateTimeField(auto_now_add=True)",
+                        "updated_at": "DateTimeField(auto_now=True)"
+                    },
+                    "constraints": [
+                        "At most one default shipping address per profile.",
+                        "At most one default billing address per profile.",
+                        "country must be an uppercase ISO 3166-1 alpha-2 region supported by phonenumbers.",
+                        "city must be a non-blank place name containing at least one letter (no digits-only or symbol-only strings).",
+                        "region is optional; when non-blank it must be a valid place name containing at least one letter.",
+                        "postal_code must match the format rules for the address country (for example, 4 digits for 'BD').",
+                        "phone_number must be a real, valid phone number matching the address country (validated in clean())."
+                    ],
+                    "indexes": [
+                        "Composite index on profile_id and descending created_at."
+                    ]
+                }
+            },
+            "serializers.py": {
+                "type": "file",
+                "AuthSerializer": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.models.py.User"
+                    ],
+                    "fields": {
+                        "provider": "ChoiceField(registered provider keys)",
+                        "token": "write-only provider-issued session token string"
+                    }
+                },
+                "ProfileSerializer": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.models.Profile",
+                        "accounts.core.validators"
+                    ],
+                    "description": [
+                        "Serialize safe profile fields and read-only account email/verification status without loading saved addresses.",
+                        "Allow profile and image updates without allowing user, token, or verification fields to be changed.",
+                        "Validate non-empty phone_number as a real E.164 phone number (rejecting invalid strings) and normalize to E.164; allow blank string to clear it."
+                    ]
+                },
+                "AddressSerializer": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.models.Address",
+                        "accounts.core.validators"
+                    ],
+                    "description": [
+                        "Validate and serialize customer address fields.",
+                        "Validate country, city, region, and country-matched postal_code and phone_number (including partial PATCH updates of any subset of these fields), normalizing phone_number to E.164 and trimming place/postal values.",
+                        "Never accept profile ownership from the request body."
+                    ]
+                },
+                "RefreshSerializer": {
+                    "type": "class",
+                    "description": [
+                        "Accept only a non-empty refresh_token."
+                    ]
+                }
+            },
+            "views.py": {
+                "type": "file",
+                "AuthView": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.serializers.py.AuthSerializer",
+                        "accounts.core.authService.py.AuthService",
+                        "rest_framework.permissions.AllowAny"
+                    ],
+                    "description": [
+                        "Validate data using the serializer - AuthSerializer",
+                        "Return AuthService.authenticate(provider, token)."
+                    ]
+                },
+                "RefreshView": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.core.jwtService.py.JwtService",
+                        "accounts.serializers.RefreshSerializer",
+                        "rest_framework.permissions.AllowAny"
+                    ],
+                    "description": [
+                        "Validate and process the refresh token - JwtService.refresh_access_token(request - refresh_token)",
+                        "Return the response received from JwtService.refresh_access_token(request - refresh_token)"
+                    ]
+                },
+                "LogoutAllView": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.models.py.User",
+                        "accounts.core.exceptions.py",
+                        "django.db.transaction"
+                    ],
+                    "description": [
+                        "Require an authenticated user from request.user.",
+                        "Atomically increment token_version and blacklist all active refresh tokens.",
+                        "Return a success response."
+                    ],
+                    "note": "use exceptions.py for error handling."
+                },
+                "ProfileView": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.serializers.ProfileSerializer",
+                        "accounts.core.profileService.ProfileService",
+                        "accounts.core.permissions.IsAccountResourceOwner"
+                    ],
+                    "description": [
+                        "Require authentication and explicit object-level ownership (IsAccountResourceOwner), calling check_object_permissions(request, profile) before reading or partially updating request.user.profile."
+                    ]
+                },
+                "AddressViewSet": {
+                    "type": "class",
+                    "dependencies": [
+                        "accounts.models.Address",
+                        "accounts.serializers.AddressSerializer",
+                        "accounts.core.profileService.ProfileService",
+                        "accounts.core.permissions.IsAccountResourceOwner"
+                    ],
+                    "description": [
+                        "Scope list queries to request.user.profile.",
+                        "Enforce explicit object-level ownership (IsAccountResourceOwner) on detail actions (retrieve, update, partial_update, destroy) and raise PermissionDenied (403) when another user's address is targeted.",
+                        "Assign profile ownership server-side and verify ownership in perform_create, perform_update, and perform_destroy.",
+                        "Change default-address flags and save within one database transaction."
+                    ]
+                }
+            },
+            "core": {
+                "type": "folder",
+                "folder_structure": {
+                    "files": [
+                        "authService.py",
+                        "jwtService.py",
+                        "profileService.py",
+                        "resolver.py",
+                        "registry.py",
+                        "exceptions.py",
+                        "permissions.py",
+                        "validators.py",
+                        "providers/clerk.py",
+                        "providers/test.py",
+                        {
+                            "note": [
+                                "write exception classes in exceptions.py for all possible errors"
+                            ]
+                        }
+                    ],
+                    "folders": [
+                        "providers/"
+                    ]
+                },
+                "files": {
+                    "authService.py": {
+                        "type": "file",
+                        "AuthService": {
+                            "type": "class",
+                            "dependencies": [
+                                "accounts.core.resolver.py.AuthResolver",
+                                "accounts.core.profileService.py.ProfileService",
+                                "accounts.core.jwtService.py.JwtService",
+                                "accounts.models.py.User",
+                                "accounts.core.exceptions.py",
+                                "django.db.transaction"
+                            ],
+                            "methods": {
+                                "authenticate": {
+                                    "type": "method",
+                                    "description": [
+                                        "Resolve the selected registered provider and verify its session token.",
+                                        "Require a non-empty provider subject; use an explicitly verified email claim only for safe identity linking.",
+                                        "Inside transaction.atomic(), find by provider_uid, then by verified email; reject conflicting provider identities.",
+                                        "Create the user with an unusable password and create its profile atomically, or retrieve the existing profile.",
+                                        "Generate token_version-bearing JWTs and return profile plus tokens."
+                                    ],
+                                    "exceptions": [
+                                        "ProviderAuthenticationError",
+                                        "ProviderConfigurationError",
+                                        "IdentityConflictError"
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "jwtService.py": {
+                        "type": "file",
+                        "JwtService": {
+                            "type": "class",
+                            "dependencies": [
+                                "accounts.core.exceptions.py",
+                                "settings.SESSION_POLICY",
+                                "rest_framework_simplejwt.tokens.RefreshToken",
+                                "rest_framework_simplejwt.token_blacklist.models"
+                            ],
+                            "create_tokens": {
+                                "type": "method",
+                                "description": [
+                                    "Generate initial access and refresh tokens.",
+                                    {
+                                        "version_control": "Include token_version as a custom JWT claim in both access and refresh tokens."
+                                    },
+                                    "Return {\"access_token\": ..., \"refresh_token\": ...}."
+                                ],
+                                "note": "use exceptions.py for error handling."
+                            },
+                            "refresh_access_token": {
+                                "type": "method",
+                                "description": [
+                                    "Validate the supplied refresh token.",
+                                    "Retrieve the associated user.",
+                                    {
+                                        "version_control": [
+                                            "Compare token_version from the refresh token with the user's current token_version.",
+                                            "Reject the request if the versions do not match.",
+                                            "Include the current token_version as a custom JWT claim in both newly generated tokens."
+                                        ]
+                                    },
+                                    {
+                                        "session_lifetime": [
+                                            "Retrieve the original token generation timestamp (iat) from the refresh token.",
+                                            "Calculate the absolute session expiration using SESSION_POLICY.ABSOLUTE_LIFETIME.",
+                                            "Reject the request if the absolute session lifetime has passed.",
+                                            "Set the new refresh token expiration to the earlier of its configured lifetime and the absolute session expiration."
+                                        ]
+                                    },
+                                    "Lock the outstanding token, reject concurrent replay, blacklist the old token, and issue a new refresh token atomically.",
+                                    "Return {\"access_token\": ..., \"refresh_token\": ...}."
+                                ],
+                                "exceptions": [
+                                    "InvalidRefreshToken"
+                                ]
+                            }
+                        },
+                        "CustomJWTAuthentication": {
+                            "type": "class",
+                            "inheritance": [
+                                "rest_framework_simplejwt.authentication.JWTAuthentication"
+                            ],
+                            "dependencies": [
+                                "accounts.models.py.User",
+                                "rest_framework.exceptions.AuthenticationFailed"
+                            ],
+                            "description": [
+                                "Validate the access token using the parent JWTAuthentication implementation.",
+                                "Retrieve the authenticated user.",
+                                "Compare token_version from the access token with the user's current token_version.",
+                                "Reject authentication if token_version is missing or versions do not match.",
+                                "Return the authenticated user and validated token if verification succeeds."
+                            ],
+                            "note": "Ensure CustomJWTAuthentication is configured in settings.py under REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES']. Otherwise, DRF will use its default authentication classes, and the custom token_version validation will not run."
+                        }
+                    },
+                    "profileService.py": {
+                        "type": "file",
+                        "ProfileService": {
+                            "type": "class",
+                            "dependencies": [
+                                "accounts.models.Profile",
+                                "accounts.models.Address"
+                            ],
+                            "methods": {
+                                "create_profile": {
+                                    "type": "method",
+                                    "description": [
+                                        "Create the profile for a new user in the caller's transaction."
+                                    ]
+                                },
+                                "get_profile": {
+                                    "type": "method",
+                                    "description": [
+                                        "Get or repair the one-to-one profile for an existing user."
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "resolver.py": {
+                        "type": "file",
+                        "AuthResolver": {
+                            "type": "class",
+                            "dependencies": [
+                                "accounts.core.registry.PROVIDERS"
+                            ],
+                            "methods": {
+                                "resolve": {
+                                    "type": "method",
+                                    "description": [
+                                        "Return a registered provider or raise ProviderConfigurationError for an unsupported provider."
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "registry.py": {
+                        "type": "file",
+                        "PROVIDERS": {
+                            "type": "mapping",
+                            "description": [
+                                "Register each provider by its canonical key (for example, 'clerk', 'test')."
+                            ]
+                        }
+                    },
+                    "exceptions.py": {
+                        "type": "file",
+                        "exceptions": [
+                            "ProviderAuthenticationError: invalid or rejected provider token, HTTP 401.",
+                            "ProviderConfigurationError: missing server configuration, HTTP 503.",
+                            "ProviderUnavailableError: selected provider verification service unavailable, HTTP 503.",
+                            "IdentityConflictError: verified identity conflicts with an existing user, HTTP 409.",
+                            "InvalidRefreshToken: invalid, expired, reused, revoked, or over-age refresh token, HTTP 401.",
+                            "ResourceOwnershipError: user attempted to access or modify another user's profile or address, HTTP 403."
+                        ]
+                    },
+                    "permissions.py": {
+                        "type": "file",
+                        "IsAccountResourceOwner": {
+                            "type": "class",
+                            "inheritance": [
+                                "rest_framework.permissions.BasePermission"
+                            ],
+                            "description": [
+                                "Verify that the authenticated request.user owns the target Profile (obj.user_id == request.user.pk) or Address (obj.profile.user_id == request.user.pk).",
+                                "Raise ResourceOwnershipError (HTTP 403) when a different user attempts to read, create for, update, or delete the resource."
+                            ]
+                        }
+                    },
+                    "validators.py": {
+                        "type": "file",
+                        "dependencies": [
+                            "phonenumbers",
+                            "django.core.exceptions.ValidationError"
+                        ],
+                        "functions": {
+                            "validate_e164_phone_number": {
+                                "type": "function",
+                                "description": [
+                                    "Reject strings containing letters or disallowed characters.",
+                                    "Require international '+' E.164 prefix when non-blank, parse with phonenumbers, verify is_possible_number and is_valid_number, and return normalized E.164 string."
+                                ]
+                            },
+                            "validate_country_code": {
+                                "type": "function",
+                                "description": [
+                                    "Validate uppercase two-letter ISO 3166-1 alpha-2 code and confirm it is present in phonenumbers.SUPPORTED_REGIONS."
+                                ]
+                            },
+                            "validate_country_phone_number": {
+                                "type": "function",
+                                "description": [
+                                    "Validate that phone_number contains no alphabetic characters, parses with the given ISO country code, satisfies is_possible_number, is_valid_number, and is_valid_number_for_region, and return normalized E.164 string."
+                                ]
+                            },
+                            "validate_city": {
+                                "type": "function",
+                                "description": [
+                                    "Strip whitespace, require non-blank city name containing at least one alphabetic character, and reject digits-only or symbol-only strings."
+                                ]
+                            },
+                            "validate_region": {
+                                "type": "function",
+                                "description": [
+                                    "Allow blank region; when non-blank, strip whitespace, require at least one alphabetic character, and reject digits-only or symbol-only strings."
+                                ]
+                            },
+                            "validate_postal_code": {
+                                "type": "function",
+                                "description": [
+                                    "Validate postal_code format against country-specific postal rules (e.g., 4 digits for 'BD', 5 or 5+4 digits for 'US', UK/CA/IN/EU patterns, or valid alphanumeric fallback for other supported countries)."
+                                ]
+                            }
+                        }
+                    },
+                    "providers/clerk.py": {
+                        "type": "file",
+                        "ClerkProvider": {
+                            "type": "class",
+                            "dependencies": [
+                                "clerk_backend_api.authenticate_request",
+                                "settings.CLERK_SECRET_KEY",
+                                "settings.CLERK_AUTHORIZED_PARTIES",
+                                "accounts.core.exceptions"
+                            ],
+                            "description": [
+                                "Verify exactly a Clerk session token and authorized party, not arbitrary token types.",
+                                "Return only trusted subjects. Append the lowercase provider name 'clerk' as a string (provider_uid = subject + 'clerk') to prevent cross-provider UID collisions in the database (for example, 'clerk', 'test', 'google'). Also include email-verification and optional identity claims."
+                            ]
+                        }
+                    },
+                    "providers/test.py": {
+                        "type": "file",
+                        "ProviderIdentity": {
+                            "type": "dataclass",
+                            "fields": {
+                                "provider_uid": "str",
+                                "email": "str | None = None",
+                                "email_verified": "bool = False",
+                                "first_name": "str = ''",
+                                "last_name": "str = ''"
+                            }
+                        },
+                        "TestProvider": {
+                            "type": "class",
+                            "dependencies": [
+                                "dataclasses.dataclass",
+                                "accounts.core.exceptions.ProviderAuthenticationError"
+                            ],
+                            "methods": {
+                                "validate_token": {
+                                    "type": "method",
+                                    "input": {
+                                        "token": "str"
+                                    },
+                                    "description": [
+                                        "Mock provider registered under the 'test' key for local/testing authentication without external provider calls.",
+                                        "Check the supplied token against a hardcoded expected token.",
+                                        "If it matches, return a hardcoded ProviderIdentity with provider_uid suffixed with the lowercase provider name 'test' ('user_mock_123test') to prevent cross-provider UID collisions, email='test@example.com', email_verified=True, first_name='Test', and last_name='User'.",
+                                        "If the token does not match, raise ProviderAuthenticationError (HTTP 401)."
+                                    ],
+                                    "exceptions": [
+                                        "ProviderAuthenticationError"
+                                    ]
+                                }
+                            }
+                        },
+                        "removal": {
+                            "description": [
+                                "To remove and unregister the 'test' mock provider cleanly without affecting '/api/auth/' or 'clerk':",
+                                "1. In accounts/core/registry.py, remove the TestProvider import and the 'test': TestProvider entry from PROVIDERS (AuthSerializer reads PROVIDERS.keys() dynamically, so no serializer or view changes are needed).",
+                                "2. Delete accounts/core/providers/test.py.",
+                                "3. Remove TestProviderTests (accounts/tests/test_providers.py) and test_test_provider_authenticates_valid_token_and_rejects_invalid_token (accounts/tests/test_api.py).",
+                                "4. In graph.json, remove 'providers/test.py' from core.folder_structure.files and core.files, and remove 'test' from registry.py and purpose.endpoints.auth.input.",
+                                "5. Optionally remove any local test User with provider_uid='user_mock_123test', then verify with manage.py check and manage.py test accounts."
+                            ]
+                        }
+                    }
+                }
+            },
+            "apps.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Define AccountsConfig and register the accounts application."
+                ]
+            },
+            "urls.py": {
+                "type": "file",
+                "dependencies": [
+                    "accounts.views",
+                    "rest_framework.routers.DefaultRouter"
+                ],
+                "responsibilities": [
+                    "Expose the auth, refresh, logout-all, profile, and address endpoints specified above."
+                ]
+            },
+            "admin.py": {
+                "type": "file",
+                "responsibilities": [
+                    "Register the custom User and Profile models in Unfold Admin, using Profile and Address as inlines."
+                ]
+            },
+            "tests": {
+                "type": "folder",
+                "files": [
+                    "test_models.py",
+                    "test_providers.py",
+                    "test_services.py",
+                    "test_api.py"
+                ],
+                "coverage": [
+                    "User/profile/address constraints and profile serialization.",
+                    "Provider-adapter invalid-token, missing-configuration, and verified/unverified identity behavior.",
+                    "Authentication create/existing/conflict flows and transaction rollback.",
+                    "JWT version checks, absolute expiry, rotation, replay, and logout-all revocation.",
+                    "Authenticated profile/address ownership, validation, and default-address constraints."
+                ]
+            }
+        },
+        "catalog": {
+            "type": "app",
+            "purpose": {
+                "description": "Manage ... add accoroding to what creating",
+                "endpoints": {
+                    "productList": {
+                        "method": "GET",
+                        "url": "/api/products/",
+                        "view": "catalog.views.ProductListView",
+                        "description": [
+                            "List products using CursorPagination for efficient pagination.",
+                            "Each page should contain 12 items.",
+                            "Use an endpoint like /api/products/?fields=id,name,price,... when specific fields are needed.",
+                            "By default, /api/products/ should return the following fields: id, name, price, description, thumbnail, variant.",
+                            "Other query parameters should be related to filtering. Such as for search query /api/products/?q=searchQuery&category=id&brand=id&collection=id&tags=id&promotion=id&price_min=10&price_max=100&sort_by=(relevance|newest|trending|popular. By default relevance)&has_promotion=true&has_promotion=false",
+                            "Without any query new products should be listed first, but after using query make sure according to filter get products and list them new to old order.",
+                            {
+                                "note": "For search query use"
+                            }
+                        ]
+                    },
+                    "productDetail": {
+                        "method": "GET",
+                        "url": "/api/products/{id}/",
+                        "view": "catalog.views.ProductDetailView",
+                        "description": [
+                            "Retrieve detailed information about a specific product by its ID.",
+                            "Return product details"
+                        ]
+                    },
+                    "catalogList": {
+                        "method": "GET",
+                        "url": "/api/catalog/",
+                        "view": "catalog.views.ProductRelatedModelsListView",
+                        "description": [
+                            "List of categoryList, brandList, and collectionList",
+                            "if we use query like this api/catalog/?lists=category,brand,collection then we will get specific list based on query params"
+                        ]
+                    }
+                }
+            },
+            "models.py": {
+                "type": "file",
+                "Product": {
+                    "type": "class",
+                    "inheritance": [
+                        "django.db.models.Model"
+                    ],
+                    "fields": {
+                        "name": "CharField(max_length=255)",
+                        "slug": "SlugField(max_length=255, unique=True)",
+                        "description": "TextField()",
+                        "price": "DecimalField(max_digits=10, decimal_places=2)",
+                        "cost": "DecimalField(max_digits=10, decimal_places=2)",
+                        "compare_at": "DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)",
+                        "thumbnail": "ImageField(upload_to='products/thumbnails/')",
+                        "thumbnail_alt_text": "CharField(max_length=255, blank=True)",
+                        "category": "ForeignKey('Category', on_delete=models.CASCADE)",
+                        "brand": "ForeignKey('Brand', on_delete=models.CASCADE)",
+                        "collection": "ForeignKey('Collection', on_delete=models.SET_NULL, null=True, blank=True)",
+                        "promotions": "ManyToManyField('promotions.models.Promotion', blank=True)",
+                        "active": "BooleanField(default=True)",
+                        "created_at": "DateTimeField(auto_now_add=True)",
+                        "updated_at": "DateTimeField(auto_now=True)"
+                    }
+                },
+                "Media": {
+                    "type": "class",
+                    "inheritance": [
+                        "django.db.models.Model"
+                    ],
+                    "fields": {
+                        "product": "ForeignKey('Product', on_delete=models.CASCADE)",
+                        "file": "ImageField(upload_to='products/images/')",
+                        "position": "PositiveIntegerField(default=0)",
+                        "alt_text": "CharField(max_length=255, blank=True)",
+                        "created_at": "DateTimeField(auto_now_add=True)",
+                        "updated_at": "DateTimeField(auto_now=True)"
+                    }
+                },
+                "Variant": {
+                    "type": "class",
+                    "inheritance": [
+                        "django.db.models.Model"
+                    ],
+                    "fields": {
+                        "product": "ForeignKey('Product', on_delete=models.CASCADE)",
+                        "name": "CharField(max_length=255)",
+                        "slug": "SlugField(max_length=255, unique=True)",
+                        "price": "DecimalField(max_digits=10, decimal_places=2) - by default inherit products price but we can change it value",
+                        "cost": "DecimalField(max_digits=10, decimal_places=2) - by default inherit products cost but we can change it value",
+                        "compare_at": "DecimalField(max_digits=10, decimal_places=2, null=True, blank=True) - by default inherit products compare_at but we can change it value",
+                        "image": "ImageField(upload_to='products/images/')",
+                        "active": "BooleanField(default=True)",
+                        "created_at": "DateTimeField(auto_now_add=True)",
+                        "updated_at": "DateTimeField(auto_now=True)"
+                    }
+                }
+            }
+        }
+    }
+}
