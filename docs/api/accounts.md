@@ -89,7 +89,7 @@ For local testing of `POST /api/auth/` without live Clerk session tokens, use th
 
 **How it works:**
 
-- Registered under the `"test"` key in `accounts/core/registry.py` (`PROVIDERS`) and implemented by `TestProvider` in `accounts/core/providers/test.py`.
+- Registered under the `"test"` key in `accounts/registry/registry.py` (`PROVIDERS`) and implemented by `TestProvider` in `accounts/providers/test.py`.
 - `AuthSerializer` derives valid `provider` choices dynamically from `list(PROVIDERS.keys())`.
 - `TestProvider.validate_token(token)` compares the supplied `token` against the hardcoded `EXPECTED_TOKEN = "test-token-123"`:
   - **Match:** returns a hardcoded `ProviderIdentity` (`provider_uid="user_mock_123test"`, `email="test@example.com"`, `email_verified=True`, `first_name="Test"`, `last_name="User"`), and `AuthService` creates/links the user and profile and returns JWT `access_token` and `refresh_token` (`200 OK`).
