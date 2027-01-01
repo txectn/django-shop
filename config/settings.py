@@ -75,6 +75,12 @@ INSTALLED_APPS = [
 
     # Keep django-cleanup last
     "django_cleanup.apps.CleanupConfig",
+
+    # Local apps
+    "catalog",
+    "core",
+    "inventory",
+    "shipping",
 ]
 
 # ============================================================
