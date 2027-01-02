@@ -111,16 +111,6 @@ class OptionName(BaseModel):
     def __str__(self):
         return self.name
 
-# Option Value
-# class OptionValue(BaseModel):
-#     value = models.CharField(
-#         max_length=100,
-#         unique=True,
-#     )
-
-#     def __str__(self):
-#         return self.value
-
 # Option
 class Option(BaseModel):
     name = models.ForeignKey(
@@ -348,13 +338,8 @@ class Variant(BaseModel):
     cost = models.DecimalField(
         max_digits=12,
         decimal_places=2,
-    )
-
-    # options = models.ManyToManyField(
-    #     Option,
-    #     related_name="variants",
-    # )
-
+    ) 
+    
     options = models.ManyToManyField(
         Option,
         through="VariantOption",

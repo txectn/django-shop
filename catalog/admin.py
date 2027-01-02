@@ -11,7 +11,6 @@ from .models import (
     Media,
     Option,
     OptionName,
-    # OptionValue,
     Product,
     ProductModel,
     Review,
@@ -67,14 +66,11 @@ class VariantInline(StackedInline):
         VariantInventoryInline,
     ]
 
-    # filter_horizontal = ("options",)
-
     fields = (
         ("sku", "is_active"),
         "position",
         ("price", "compare_at_price", "cost"),
         ("currency", "thumbnail"),
-        # "options",
     )
 
 # Product Tab 3: Product-Level Inventory
@@ -284,16 +280,15 @@ class CurrencyAdmin(ModelAdmin):
 class OptionNameAdmin(ModelAdmin):
     search_fields = ("name",)
 
-# Option Value
-# @admin.register(OptionValue)
-# class OptionValueAdmin(ModelAdmin):
-#     search_fields = ("value",)
-
 # Option
 @admin.register(Option)
 class OptionAdmin(ModelAdmin):
     list_display = ("name", "value")
-    search_fields = ("name__name", "value__value")
+
+    search_fields = (
+        "name__name",
+        "value",
+    )
     autocomplete_fields = ("name",)
 
 # Review
@@ -355,8 +350,6 @@ class VariantAdmin(ModelAdmin):
 
     readonly_fields = ("product",)
 
-    # filter_horizontal = ("options",)
-
     inlines = [
         VariantOptionInline,
         VariantInventoryInline,
@@ -370,7 +363,6 @@ class VariantAdmin(ModelAdmin):
                     ("product", "sku"),
                     ("is_active", "position"),
                     "thumbnail",
-                    # "options",
                 ),
             },
         ),
